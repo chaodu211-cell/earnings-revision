@@ -8,7 +8,8 @@ name: daily
 #   · Claude 的定时任务：北京时间 20:50 读取上面那个页面，更新 Artifact，推送到手机。
 #
 # Actions 的 cron 曾晚到数小时。主运行提前，另设两个错开整点的补跑。
-# 仍可用 workflow_dispatch 手动触发；定时补跑按线上数据截止日判断是否跳过。
+# FactSet 当周周报周五美东上午到下午才上传，周五下午另设一次专门接它。
+# 仍可用 workflow_dispatch 手动触发；定时补跑按线上数据截止日判断是否跳过（FactSet 有新周报上线时不跳过）。
 #
 # txt/（FactSet 周报原文，版权内容）不进 git，仓库里只有本地全量解析出来的 factset_weekly.csv。
 # 这里每次只抓 CSV 最新一期之后的周报（fetch_factset.py --since-csv），追加解析（parse_factset.py --incremental），
@@ -16,12 +17,15 @@ name: daily
 # 算出来的页面和中间文件只发布、不提交；提交回 main 的只有 Yahoo 成分股快照（只由这里写，每个交易日一份）。
 on:
   schedule:
-    # 纽约时间：周日至周四 22:23（北京已是下个工作日）主更新；周一至周五 03:43、06:23 补跑。
+    # 纽约时间：周日至周四 22:23（北京已是下个工作日）主更新；周一至周五 03:43、06:23 补跑；
+    # 周五 15:23 接当周周报（2026-10、11 月几期在 10:53～13:40 上传；没探到新周报就跳过）。
     - cron: "23 22 * * 0-4"
       timezone: "America/New_York"
     - cron: "43 3 * * 1-5"
       timezone: "America/New_York"
     - cron: "23 6 * * 1-5"
+      timezone: "America/New_York"
+    - cron: "23 15 * * 5"
       timezone: "America/New_York"
   # 代码合进 main 就重建页面（只改文档不触发）；这种运行不拍 Yahoo 快照
   push:
@@ -39,7 +43,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 定时补跑检查线上纳指收盘日、行情抓取状态和今天的 Yahoo 快照。
+  # 定时补跑检查线上纳指收盘日、行情抓取状态和今天的 Yahoo 快照；这三样都齐了，再看 FactSet 有没有比线上更新的周报。
   # 代码推送和手动运行照常；读不到状态时照跑。
   check:
     runs-on: ubuntu-latest
@@ -56,9 +60,32 @@ jobs:
         run: |
           curl -fsS --retry 3 "https://chaodu211-cell.github.io/earnings-revision/status.json?t=$(date +%s)" -o status.json || exit 0
           python3 - <<'PY'
-          import json, os
+          import json, os, urllib.error, urllib.request
           from datetime import datetime, timedelta
           from zoneinfo import ZoneInfo
+          HUB = ("https://advantage.factset.com/hubfs/Website/Resources%20Section/"
+                 "Research%20Desk/Earnings%20Insight/EarningsInsight_{d}{s}.pdf")
+
+          def factset_probe(online, today):
+              """线上那期之后、近 9 天的周三至周五（周报落款日，节假日周提前）有没有新周报。
+              有，或者探不清（被挡、限流、超时），返回照跑的理由；全是 404 返回 None。命名同 fetch_factset.try_week。"""
+              for k in range(9):
+                  d = today - timedelta(days=k)
+                  if d.isoformat() <= online or d.weekday() not in (2, 3, 4):
+                      continue
+                  for s in ("", "A", "B"):
+                      req = urllib.request.Request(HUB.format(d=f"{d:%m%d%y}", s=s), method="HEAD",
+                                                   headers={"User-Agent": "Mozilla/5.0"})
+                      try:
+                          urllib.request.urlopen(req, timeout=20).close()
+                          return f"FactSet 已有 {d} 的新周报"
+                      except urllib.error.HTTPError as e:
+                          if e.code != 404:
+                              return f"FactSet 探 {d} 返回 HTTP {e.code}，看不清"
+                      except Exception as e:
+                          return f"FactSet 探 {d} 出错（{type(e).__name__}），看不清"
+              return None
+
           st = json.load(open("status.json", encoding="utf-8"))
           now = datetime.now(ZoneInfo("America/New_York"))
           expected = now.date()
@@ -73,8 +100,14 @@ jobs:
           blocked = bj.weekday() >= 5 or (now.weekday() < 5 and 900 <= now.hour * 100 + now.minute < 1630)
           nasdaq = st.get("nasdaq") or ""
           skip = bool(st.get("prices_ok")) and nasdaq >= expected.isoformat() and (snap_done or blocked)
+          # 只差周报时也要跑：12-04 那期周五中午上线，下午两次补跑都因上面三样齐了而跳过，拖到下周
+          online = st.get("factset") or ""
+          why = factset_probe(online, now.date()) if skip and online else None
+          if why:
+              skip = False
           print(f"线上纳指截至 {nasdaq}，预期至少 {expected}；北京 {bj:%m-%d} 的快照"
-                f"{'已有' if snap_done else '还没有'} → " + ("已发布，跳过" if skip else "继续更新"))
+                f"{'已有' if snap_done else '还没有'}；线上周报 {online or '未知'}"
+                + (f"，{why}" if why else "") + " → " + ("已发布，跳过" if skip else "继续更新"))
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"skip={'true' if skip else 'false'}\n")
           PY
