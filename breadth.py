@@ -4,6 +4,9 @@
 上修广度：近 90 天的盈利预期上修是集中在大市值公司，还是全市场都在上修（Yahoo 成分股快照，yahoo/YYYY-MM-DD.csv）。
 
 口径和页面中图的纯修正一致：个股远期 EPS = 本财年 × w + 下一财年 × (1 − w)，w 按快照当天定、回看时不变，所以不含时间滚动。
+  回看点（2026-12-25 起）：N 天前的 EPS 优先取仓库自己 N 天前那份快照里的「当前」预期（History），不用 Yahoo 的 NdaysAgo 字段——
+  那些字段逐只冻结、常比名义天数旧（NVDA 的「90 天前」12-10 还停在 8 月财报前，12-11 才更新，全指数 90 天修正一天从 4.5% 掉到 2.9%）。
+  没有合适快照、其间换了财年、或那天没这只股票的，才退回 Yahoo 字段。拆股自动换算。
   盈利额 = 股本 × 远期 EPS；修正 = Σ盈利额(今天) / Σ盈利额(N 天前) − 1
   双重股权合并成一家公司（GOOG→GOOGL、FOX→FOXA、NWS→NWSA）；Yahoo 两个代码给的市值都是全公司的，所以市值用 股本 × 股价
   「前 10 大」按市值；「上修前 5」按贡献的上修金额（股本 × 远期 EPS 的 N 天变化）
@@ -29,19 +32,93 @@ SIZE = [(1, 10, "前 10"), (11, 50, "11–50"), (51, 100, "51–100"), (101, 250
 MAG7 = ("AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA")   # 按市值分组前另列一行，和「前 10」重叠
 
 
-def _load(path, ends=None):
+LAG_TOL = {7: 2, 30: 3, 60: 3, 90: 3}   # 自有快照离「N 天前」最多差几天
+EPS = [f"{p}_{x}" for p in ("0y", "+1y") for x in ("current", "7daysAgo", "30daysAgo", "60daysAgo", "90daysAgo")]
+SPLITS = [1.5, 2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 25, 30, 40, 50]
+SPLITS += [1 / k for k in SPLITS]
+
+
+class History:
+    """按日期顺序喂快照，用自己存的旧快照代替 Yahoo 的 7 / 30 / 60 / 90 天前字段。"""
+
+    def __init__(self):
+        self.ends = {}      # 每只股票见过的最晚本财年结束日
+        self.snaps = []     # [(日期, 每只的 0y / +1y 当前 EPS 和财年结束日)]，EPS 随拆股换算到最新口径
+        self.prev = None    # 上一份快照的 EPS 各字段和股本
+        self.lagging = {}   # 已拆股、股本字段还没跟上的：{股票: (拆股倍数, 拆股前股本)}
+        self.source = {}    # 最近一份：{N: 用自有快照的股票占比}
+
+    def _split(self, cur):
+        """两份快照之间 EPS 全部字段同比例缩放、比例又是常见拆股倍数 → 拆股。返回 {股票: 倍数}。"""
+        out = {}
+        if self.prev is None:
+            return out
+        q = (self.prev[EPS].reindex(cur.index) / cur[EPS]).replace([np.inf, -np.inf], np.nan)
+        q = q[self.prev.end.reindex(cur.index) == cur.end]
+        med = q.median(axis=1)
+        for t in q.index[(med > 1.4) | (med < 0.7)]:
+            v = q.loc[t].dropna()
+            k = min(SPLITS, key=lambda x: abs(np.log(x / med[t])) if med[t] > 0 else np.inf)
+            if len(v) >= 8 and abs(med[t] / k - 1) < 0.02 and ((v / k - 1).abs() < 0.03).mean() >= 0.8:
+                out[t] = k
+        return out
+
+    def apply(self, day, d, end):
+        """把 d 里的 NdaysAgo 列换成自有快照的值，并记下这份快照。d 会被改写。"""
+        cur = d.set_index("ticker")[EPS + ["shares"]].astype(float)
+        cur["end"] = end.dt.strftime("%Y-%m-%d").values
+        cur = cur[~cur.index.duplicated()]
+        for t, k in self._split(cur).items():
+            for _, s in self.snaps:
+                if t in s.index:
+                    s.loc[t, ["0y_current", "+1y_current"]] /= k
+            self.lagging[t] = (k, self.prev.shares[t])
+        for t, (k, old) in list(self.lagging.items()):   # EPS 先调、股本晚一天调（SNDK 2026-11-20）
+            now = cur.shares.get(t, np.nan)
+            if pd.notna(now) and abs(np.log(now / old)) < abs(np.log(now / (old * k))):
+                m = d.ticker == t
+                d["shares"] = d.shares.astype(float)
+                d.loc[m, "shares"] *= k
+                d["price"] = d.price.astype(float)
+                d.loc[m, "price"] /= k
+            else:
+                del self.lagging[t]
+        self.source = {}
+        for n, tol in LAG_TOL.items():
+            near = [(abs((day - x).days - n), x, s) for x, s in self.snaps if abs((day - x).days - n) <= tol]
+            if not near:
+                d[f"own{n}"] = 0.0
+                self.source[n] = 0.0
+                continue
+            s = min(near, key=lambda r: r[:2])[2].reindex(d.ticker)
+            ok = (s.end.values == end.dt.strftime("%Y-%m-%d").values) & s["0y_current"].notna().values & s["+1y_current"].notna().values
+            for p in ("0y", "+1y"):
+                d[f"{p}_{n}daysAgo"] = np.where(ok, s[f"{p}_current"].values, d[f"{p}_{n}daysAgo"])
+            d[f"own{n}"] = ok.astype(float)
+            self.source[n] = float(ok.mean())
+        self.snaps.append((day, cur[["0y_current", "+1y_current", "end"]].copy()))
+        self.prev = cur
+
+
+def _load(path, hist=None, own=True):
     """读一份快照，过滤掉非美元的，算每只股票本财年的剩余权重 w。
-    ends：之前各份快照里每只股票见过的最晚「本财年结束日」，传进来就纠正倒退的标签并更新它。
+    hist：History，按日期顺序喂；传进来就纠正倒退的「本财年结束日」标签、把回看列换成自有快照的值，并记下这一份。
     （Yahoo 偶尔把本财年结束日标回上一年、数值却已是新财年的：MU 10-02 标 2027-08-31，10-03 标 2026-08-31、EPS 不变，
       按旧标签算权重 = 0，远期 EPS 一天跳 14%。结束日只会往后走，所以取见过的最晚那个。）"""
     day = date.fromisoformat(os.path.basename(path)[:10])
     d = pd.read_csv(path)
     d = d[(d.currency == "USD") & (d.eps_ccy.isna() | (d.eps_ccy == "USD")) & d.shares.notna() & d.price.notna()].copy()
     end = pd.to_datetime(d["0y_end"])
-    if ends is not None:
-        prev = pd.to_datetime(d.ticker.map(ends))
+    if hist is not None:
+        prev = pd.to_datetime(d.ticker.map(hist.ends))
         end = end.where(prev.isna() | (end >= prev), prev)
-        ends.update({t: str(e)[:10] for t, e in zip(d.ticker, end) if pd.notna(e)})
+        if not own:
+            return day, d, ((end - pd.Timestamp(day)).dt.days / 365).clip(0, 1)
+        hist.ends.update({t: str(e)[:10] for t, e in zip(d.ticker, end) if pd.notna(e)})
+        for p in ("0y", "+1y"):
+            for lag in ("7daysAgo", "30daysAgo", "60daysAgo", "90daysAgo"):
+                d[f"{p}_{lag}"] = d[f"{p}_{lag}"].astype(float)
+        hist.apply(day, d, end)
     w = ((end - pd.Timestamp(day)).dt.days / 365).clip(0, 1)
     return day, d, w
 
@@ -49,10 +126,10 @@ def _load(path, ends=None):
 def index_7d():
     """每份快照的全指数 7 天纯修正（对数，Σ股本×远期EPS 今天 vs 7 天前，权重固定）：{快照日 Timestamp: 值}。
     realtime.guard 用它当场判断 FactSet 单周大幅变动是真是假。"""
-    ends, out = {}, {}
+    hist, out = History(), {}
     for path in snapshot_paths(BASE):
         try:
-            day, d, w = _load(path, ends)
+            day, d, w = _load(path, hist)
         except Exception:
             continue
         e1 = d.shares * (w * d["0y_current"] + (1 - w) * d["+1y_current"])
@@ -63,9 +140,9 @@ def index_7d():
     return out
 
 
-def companies(path, ends=None):
-    """一份快照 → 每家公司一行：市值、各回看点的盈利额、行业、市值排名（财年标签纠正见 _load）。"""
-    day, d, w = _load(path, ends)
+def companies(path, hist=None, own=True):
+    """一份快照 → 每家公司一行：市值、各回看点的盈利额、行业、市值排名（财年标签纠正、回看点来源见 _load / History）。"""
+    day, d, w = _load(path, hist, own)   # own=False：对照用，回看点保留 Yahoo 原字段，不记入 hist
     cols = []
     for lag in LAGS:
         d[f"E_{lag}"] = d.shares * (w * d[f"0y_{lag}"] + (1 - w) * d[f"+1y_{lag}"])
@@ -74,6 +151,9 @@ def companies(path, ends=None):
     d["cap"] = d.shares * d.price
     d["co"] = d.ticker.replace(CO)
     g = d.groupby("co")[["cap"] + cols].sum().reset_index()
+    for c in ("own30", "own90"):   # 回看点来自自有快照（1）还是 Yahoo 字段（0）
+        if c in d:
+            g[c] = g.co.map(d.groupby("co")[c].min())
     sec = json.load(open(SECTORS)) if os.path.exists(SECTORS) else {}
     g["sector"] = g.co.map(sec).fillna("")
     g = g.sort_values("cap", ascending=False).reset_index(drop=True)
@@ -153,11 +233,12 @@ def window(day, g, a, b, back):
 def breadth_data():
     """全部快照 → {"trend": 广度走势各点, "daily": 每天的全指数 90 天纯修正, "latest": 最新一份的明细}；没有快照返回 None。"""
     paths = snapshot_paths(BASE)
-    trend, daily, latest, ends = [], [], None, {}
+    trend, daily, latest, hist = [], [], None, History()
     for path in paths:
         try:
-            day, g = companies(path, ends)
+            day, g = companies(path, hist)
             s = summarize(day, g)
+            s["own"] = {str(n): _p(v) for n, v in hist.source.items()}   # 各回看点用自有快照的股票占比（%）
         except Exception as e:  # 个别快照坏了不影响页面
             print(f"breadth: 跳过 {os.path.basename(path)}：{e}")
             continue

@@ -13,6 +13,8 @@
   ④ 不过滤、只分组（2026-10-05 用户提出「上修 + 股价上涨 = 基本面和趋势双确认」后改）：
        近 30 天股价跑赢标普500 → 「双确认」；没跑赢 → 「股价未动」。两组分开跟踪，前瞻结果决定留哪个。
        （最初 ④ 是过滤条件「近 30 天股价涨幅 < EPS 上修幅度」，只用了 10-02、10-03 两天，已按新规则重记）
+  2026-12-25 起 ①② 的 30 / 90 天前取仓库自己的快照（breadth.History），不再用 Yahoo 会冻结的 NdaysAgo 字段；规则和门槛没变。
+  旧记录不改写。新记录多四列：r30_yahoo、r_pre_yahoo = 原口径读数，own30、own90 = 该股回看点是否来自自有快照（1 / 0）；旧行这四列留空。
   （90 天股价涨幅只列出、不过滤：用户 2026-10-05 要求先不加）
 
 股价：yfinance 日线（_members_px.csv 缓存，不进 git）。快照日 D 是北京时间，那时美股 D 日还没开盘：
@@ -23,7 +25,7 @@
       early_px.csv（日期, 股票, 收盘, 当日复权收益），入选过的股票从入选前最后一个收盘起逐日记、外加 SPY / ^GSPC，
   同样只在 Actions 上写、随快照提交（2026-10-09 加）。只追加不改：退市、被收购的股票 Yahoo 事后常查不到，长期分析靠这份。
 用法：python3 early.py               # 打印最新名单和跟踪摘要（本地不写记录）
-      python3 early.py --record-all  # 仓库里每份快照都筛一遍写进 early_log.csv（补记）
+      python3 early.py --record-all  # 仓库里没记过的快照都筛一遍写进 early_log.csv（补记）
 """
 import csv, glob, os, sys, time
 from datetime import date
@@ -39,7 +41,8 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(BASE, "early_log.csv")
 PX = os.path.join(BASE, "_members_px.csv")
 RULE = {"r30": 0.03, "pre": 0.02, "up": 3, "ratio": 2}
-COLS = ["date", "ticker", "group", "rank", "sector", "r30", "r_pre", "up", "dn", "up7", "p30", "p90", "spx30", "n_analysts"]
+COLS = ["date", "ticker", "group", "rank", "sector", "r30", "r_pre", "up", "dn", "up7", "p30", "p90", "spx30", "n_analysts",
+        "r30_yahoo", "r_pre_yahoo", "own30", "own90"]
 GROUPS = ("双确认", "股价未动")
 PXLOG = os.path.join(BASE, "early_px.csv")
 PXCOLS = ["date", "ticker", "close", "ret"]
@@ -146,10 +149,18 @@ def _close_before(p, d):
     return s.iloc[-1] if len(s) else np.nan
 
 
-def screen(day, g, raw, px):
+def screen(day, g, raw, px, yh=None):
     raw = raw.assign(co=raw.ticker.replace(breadth.CO))
     an = raw.groupby("co")[["0y_up30", "+1y_up30", "0y_dn30", "+1y_dn30", "0y_up7", "+1y_up7", "0y_n"]].max()
     g = g.set_index("co").join(an)
+    # 原口径（Yahoo 字段）的两个读数，权重同一套，只作对照
+    if yh is not None:
+        y = yh.set_index("co").reindex(g.index)
+        g["r30_yahoo"] = y.E_current / y.E_30daysAgo - 1
+        g["r_pre_yahoo"] = y.E_30daysAgo / y.E_90daysAgo - 1
+    for c in ("r30_yahoo", "r_pre_yahoo", "own30", "own90"):
+        if c not in g:
+            g[c] = np.nan
     g["r30"] = g.E_current / g.E_30daysAgo - 1
     g["r_pre"] = g.E_30daysAgo / g.E_90daysAgo - 1
     g["up"] = g["0y_up30"].fillna(0) + g["+1y_up30"].fillna(0)
@@ -182,7 +193,9 @@ def record(day, s):
     new = [{"date": str(day), "ticker": r.ticker, "group": r.group, "rank": int(r["rank"]), "sector": r.sector,
             "r30": r4(r.r30), "r_pre": r4(r.r_pre), "up": int(r.up), "dn": int(r.dn), "up7": int(r.up7),
             "p30": r4(r.p30), "p90": r4(r.p90), "spx30": r4(r.spx30),
-            "n_analysts": "" if pd.isna(r.n_analysts) else int(r.n_analysts)}
+            "n_analysts": "" if pd.isna(r.n_analysts) else int(r.n_analysts),
+            "r30_yahoo": r4(r.r30_yahoo), "r_pre_yahoo": r4(r.r_pre_yahoo),
+            "own30": "" if pd.isna(r.own30) else int(r.own30), "own90": "" if pd.isna(r.own90) else int(r.own90)}
            for _, r in s.iterrows()]
     rows = sorted(old + new, key=lambda r: (r["date"], r["ticker"]))
     with open(LOG, "w", newline="") as f:
@@ -233,16 +246,17 @@ def page_data():
     paths = snapshot_paths(BASE)
     if not paths:
         return None
-    ends = {}
-    for p in paths[:-1]:          # 只为纠正倒退的财年标签（见 breadth.companies）
-        breadth.companies(p, ends)
-    day, g = breadth.companies(paths[-1], ends)
+    hist = breadth.History()
+    for p in paths[:-1]:          # 纠正倒退的财年标签、积累自有回看点（见 breadth.History）
+        breadth.companies(p, hist)
+    day, g = breadth.companies(paths[-1], hist)
+    yh = breadth.companies(paths[-1], hist, own=False)[1]
     raw = pd.read_csv(paths[-1])
     log = pd.read_csv(LOG) if os.path.exists(LOG) else pd.DataFrame(columns=COLS)
     start = min(pd.Timestamp(day) - pd.Timedelta(days=130),
                 pd.Timestamp(log.date.min()) - pd.Timedelta(days=5) if len(log) else pd.Timestamp(day))
     px, _ = prices(list(g.co) + list(log.ticker.unique()), start.date())
-    s = screen(day, g, raw, px)
+    s = screen(day, g, raw, px, yh)
     if px is not None and (os.environ.get("CI") == "true" or os.environ.get("REV_RECORD") == "1"):
         record(day, s)
         log = pd.read_csv(LOG)
@@ -260,17 +274,24 @@ def page_data():
 
 
 def record_all():
-    """把仓库里每一份快照都筛一遍、记下来（补记漏掉的日子；结果和当天算的一样）。"""
+    """补记漏掉的日子：仓库里每份快照都筛一遍，已有记录的日期跳过（2026-12-25 换过回看口径，旧记录不改写）。"""
     paths = sorted(glob.glob(os.path.join(BASE, "yahoo", "20*.csv")))
-    ends, snaps = {}, []
+    hist, snaps = breadth.History(), []
+    done = {r["date"] for r in csv.DictReader(open(LOG))} if os.path.exists(LOG) else set()
     for p in paths:
-        snaps.append((*breadth.companies(p, ends), pd.read_csv(p)))
+        day, g = breadth.companies(p, hist)
+        yh = breadth.companies(p, hist, own=False)[1]
+        if str(day) not in done:
+            snaps.append((day, g, pd.read_csv(p), yh))
+    if not snaps:
+        print("early: 没有漏记的日子")
+        return
     start = pd.Timestamp(snaps[0][0]) - pd.Timedelta(days=130)
-    px, _ = prices(set().union(*[set(g.co) for _, g, _ in snaps]), start.date())
+    px, _ = prices(set().union(*[set(g.co) for _, g, _, _ in snaps]), start.date())
     if px is None:
         sys.exit("early: 没有股价，不能记录")
-    for day, g, raw in snaps:
-        record(day, screen(day, g, raw, px))
+    for day, g, raw, yh in snaps:
+        record(day, screen(day, g, raw, px, yh))
 
 
 if __name__ == "__main__":
