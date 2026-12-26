@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """
 生成 修正速度与纳指.html：
+  最上：两盏灯（lights.py）——加速灯、见顶灯现在亮不亮、差哪个条件；历史亮灯区间画在行情图下面两行。
   上半：纳指（综合 / 纳斯达克100）+ 纯修正（速度）+ 纯修正的二阶导（加速度），三图共用时间轴、缩放、十字线联动；
-        纯修正 = 远期 EPS 13 周变化 − 预测不动时随时间自然涨的部分（analyze.time_roll），增长率只用当周及以前记录，当前2016-12起；
+        纯修正 = 远期 EPS 13 周变化 − 预测不动时随时间自然涨的部分（analyze.time_roll），当前2016-12起，由周报图上的今明两年 EPS 算（chart_eps.py）；
         2016-12 以前接超额修正（13 周变化 − 此前 3 年均值，2013-07 起、不回填，浅色柱），大波段两段各自起算、不跨接缝（2026-10-23）；
         纳指上标出速度见顶的红蓝三角（点击看详情）；最下面一张把标普500 13 周涨跌拆成 盈利（远期 EPS）+ 估值（远期市盈率），
         右上角写当前是盈利抬升还是估值抬升。
@@ -24,7 +25,9 @@ import pandas as pd
 
 from analyze import drop_partial
 import breadth
+import chart_eps
 import early
+import lights
 import speed
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -187,7 +190,7 @@ def main():
     #       | 标普500 13 周涨跌（对数，周五收盘）, 实时口径的远期 EPS 13 周变化 —— 涨跌拆成 盈利 + 估值 用
     #       | 实时口径的事后值 x13_final（笔误作废、停刊周插值后）, FactSet 这周有没有周报 —— 实时口径没有读数的周画空心柱用
     #       | 这周是不是接上去的超额修正（2016-12 以前）
-    weekly = [[d.strftime("%Y-%m-%d"), pct(r.x13), pct(r.r13), round(r.eps, 2)] + [pct(r[f"a{n}"]) for n in NS]
+    weekly = [[d.strftime("%Y-%m-%d"), pct(r.x13), pct(r.r13), None if pd.isna(r.eps) else round(r.eps, 2)] + [pct(r[f"a{n}"]) for n in NS]
               + [pct(rt.x13[d])] + [pct(rt[f"a{n}"][d]) for n in NS]
               + [rt.flag[d] if isinstance(rt.flag[d], str) else None]
               + [pct(r.roll13), pct(r.g_next), 1 if r.g_next_la else 0]
@@ -202,21 +205,24 @@ def main():
     data = {"weekly": weekly, "px": px,
             "latest": {"date": wk.index[-1].strftime("%Y-%m-%d"), "x13": pct(last.x13),
                        "pctile": round(100 * float((wk.x13[~wk.spliced] < last.x13).mean())), "r13": pct(last.r13),
-                       "eps": round(float(last.eps), 2), **{f"a{n}": pct(last[f"a{n}"]) for n in NS}}}
+                       "eps": None if pd.isna(last.eps) else round(float(last.eps), 2), **{f"a{n}": pct(last[f"a{n}"]) for n in NS}}}
 
+    # 两盏灯：固定用实时口径、8 周二阶导（weekly 的第 7、9 列），和页面上的切换无关
+    data["lights"] = lights.page_data(nq["^NDX"], [(pd.Timestamp(r[0]), r[7], r[9]) for r in weekly])
     data["speed"] = speed_data(wk.index)
     data["breadth"] = breadth.breadth_data()   # 上修广度（Yahoo 成分股快照）
     data["early"] = early.page_data()          # 上修初期名单 + 前瞻跟踪（GitHub Actions 上顺带记录）
     fw = pd.read_csv(os.path.join(BASE, "factset_weekly.csv"), parse_dates=["date"])
     data["fresh"] = {"generated": pd.Timestamp.now(tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M"),
                      "factset": fw.date.max().strftime("%Y-%m-%d"),
+                     "factset_chart": max(chart_eps.load(), default=None),   # 读出历年 EPS 图的最新一期；早于 factset = 那期用正文口径
                      "nasdaq": nq["^IXIC"].dropna().index.max().strftime("%Y-%m-%d"),
                      "nasdaq_fetch": NASDAQ_STATUS["state"],
                      "yahoo": data["breadth"]["latest"]["date"] if data["breadth"] else None,
                      "yahoo_fetch": os.environ.get("REV_YAHOO_FETCH", "not_requested")}
     data["causes"] = causes_data(nq, fw)
     data["method"] = {"growth_history": "recorded_asof_forward_only",
-                      "growth_backfill": False, "changed": "2026-10-19"}
+                      "growth_backfill": False, "changed": "2026-12-26"}
 
     echarts = open(os.path.join(BASE, "vendor", "echarts.min.js")).read()
     html = TEMPLATE.replace("/*ECHARTS*/", echarts).replace("/*DATA*/", json.dumps(data, separators=(",", ":")))
@@ -293,6 +299,16 @@ h1::before { content: ""; width: 10px; height: 22px; border-radius: 4px; backgro
 .tile .reading-change b { font-weight: 600; white-space: nowrap; }
 .tile .reading-change .up { color: var(--pos); } .tile .reading-change .dn { color: var(--neg); }
 .tile .reading-source { display: block; margin-top: 8px; }
+.lights { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.light { --c: var(--earn); display: flex; gap: 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 13px 16px 12px; }
+.light.top { --c: var(--warn); }
+.light .lamp { flex: none; width: 18px; height: 18px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--ink-3); }
+.light.on .lamp { background: var(--c); border-color: var(--c); box-shadow: 0 0 0 4px var(--surface), 0 0 0 6px var(--c); }
+.light .st { font-size: 16px; font-weight: 700; } .light .st small { font-size: 12px; font-weight: 400; color: var(--ink-3); margin-left: 8px; }
+.light.on .st b { color: var(--c); }
+.light .cond { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 4px 0; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.light .cond .no { color: var(--ink-3); }
+.light p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ink-3); }
 .bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 10px; }
 .grp { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12px; }
 .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; }
@@ -358,6 +374,7 @@ th:first-child, td:first-child { text-align: left; }
     <h1>修正速度与纳指</h1>
     <p class="fresh" id="fresh"></p>
   </div>
+  <div class="lights" id="lights"></div>
   <div class="tiles" id="tiles"></div>
 
   <div class="card">
@@ -553,6 +570,35 @@ function tiles() {
   $("#tiles").innerHTML = t.map(([k, v, n, c]) => `<div class="tile ${c}"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join("");
 }
 
+// 两盏灯：lights.py 按最新一期周报和最新收盘判好，页面只显示。历史区间画在行情图下面的两行里
+const LG = D.lights, LANES = ["见顶灯", "加速灯"];
+const litOn = (k, d) => LG[k].some(([a, b]) => a <= d && d <= b);
+const LANE_CELLS = (() => {      // 每个亮灯交易日一格（到下一个交易日为止）；按格子画，缩放时不会整段消失
+  const P = PX["^NDX"], out = [];
+  for (const [lane, k] of [[1, "accel"], [0, "top"]]) for (const [a, b] of LG[k])
+    for (let i = Math.max(before(P, tsOf(a)), 0); i < P.length && P[i][0] <= tsOf(b); i++) out.push([P[i][0], i + 1 < P.length ? P[i + 1][0] : P[i][0] + 864e5, lane]);
+  return out;
+})();
+function lightCards() {
+  const N = LG.now, R = LG.rule, f2 = v => fmt(v, 2);
+  const card = (k, name, conds, texts) => {
+    const segs = LG[k], last = segs[segs.length - 1], on = N[k], held = last && last[1] === N.close;
+    const when = on ? (held ? `自 ${last[0]} 起` : "下一个交易日起") : last ? `上次 ${last[0]}${last[1] === last[0] ? "" : " ~ " + last[1]}` : "";
+    return `<div class="light ${k}${on ? " on" : ""}"><span class="lamp" role="img" aria-label="${name}${on ? "亮" : "灭"}"></span><div>`
+      + `<div class="st">${name}：<b>${on ? "亮" : "灭"}</b><small>${when}</small></div>`
+      + `<div class="cond">${conds.map(([ok, t]) => `<span class="${ok ? "" : "no"}">${ok ? "✓" : "✗"} ${t}</span>`).join("")}</div>`
+      + texts.map(t => `<p>${t}</p>`).join("") + `</div></div>`;
+  };
+  const A = LG.stat.accel, T = LG.stat.top;
+  $("#lights").innerHTML =
+    card("accel", "加速灯", [[N.x13 > 0, `纯修正 > 0（${f2(N.x13)}）`], [N.a8 > 0, `8 周二阶导 > 0（${f2(N.a8)}）`]],
+      ["亮灯时，Exeter 和 Exeter-River 把常态 3 倍加到 4 倍；熊市闸门照常缩减；除 CCC 顶以外，清仓、减仓信号都优先。",
+       `历史亮灯 ${A.days} 个交易日，纳指100 年化 ${fmt(A.ann, 0)}，其余日子 ${fmt(A.vs, 0)}。`])
+    + card("top", "见顶灯", [[N.x13 > 0, `纯修正 > 0（${f2(N.x13)}）`], [N.a8 != null && N.a8 <= R.top_a8, `8 周二阶导 ≤ ${String(R.top_a8).replace("-", "−")}（${f2(N.a8)}）`],
+        [N.off_high > -R.near, `纳指100 离一年高点不到 ${R.near}%（${N.off_high > -0.05 ? "就在高点" : fmt(N.off_high)}）`]],
+      ["只提示，不进策略。", `历史亮灯 ${T.days} 个交易日，纳指100 年化 ${fmt(T.ann, 0)}，其他离高点不到 ${R.near}% 的日子 ${fmt(T.vs, 0)}。`]);
+}
+
 function legend() {
   const sw = c => `<i style="background:${css(c)}"></i>`;
   let h = "";
@@ -565,6 +611,7 @@ function legend() {
   if (state.src === "rt") h += `<span><b class="mk" style="color:${css("--ink-2")}">▯</b>空心柱 = 当时没有新读数的周（FactSet 停刊 / 待核实），画事后补的值，不进信号</span>`;
   if (state.src === "rt") h += `<span><b class="mk" style="color:${css("--ink")}">◇</b>待核实周（中图；远期 EPS 单周变动 > 2%：有当周 Yahoo 快照就当场判真假，判不了才等下一期）</span>`;
   h += `<span class="muted">两种口径的增长率均只沿用截至当周已有的记录，不向历史回填</span>`;
+  h += `<span class="muted">行情图下面两行 = 两盏灯的历史（固定用实时口径、8 周二阶导；周报落款日之后第一个交易日起生效）</span>`;
   if (SPL_END) h += `<span class="muted">2016-12 以前的浅色柱是超额修正，明年增速记录不足以计算纯修正；大波段在接缝处重新起算</span>`;
   $("#legend").innerHTML = h;
   swingNote();
@@ -724,10 +771,11 @@ function option() {
   const sTop = M && M.piv ? M.piv : M && state.marks === "ex" ? [...M.up, ...M.dn].map(p => [p.t, p.x13]) : [];
   const ax = { axisLine: { lineStyle: { color: border } }, axisTick: { show: false },
     axisLabel: { color: ink3, fontSize: 11 }, splitLine: { lineStyle: { color: grid } } };
-  const G = [{ top: 50, height: "34.5%" }, { top: "46%", height: "12%" }, { top: "64.5%", height: "12%" }, { top: "83%", height: "10%" }]
+  const G = [{ top: 50, height: "34.5%" }, { top: "46%", height: "12%" }, { top: "64.5%", height: "12%" }, { top: "83%", height: "10%" },
+             { top: "40.2%", height: "2.4%" }]
     .map(g => ({ left: 64, right: 48, ...g }));
   const xa = i => ({ type: "time", gridIndex: i, min: X0, max: X1, ...ax, splitLine: { show: false },
-    axisLabel: i < 3 ? { show: false } : { color: ink3, fontSize: 11 } });
+    axisLabel: i !== 3 ? { show: false } : { color: ink3, fontSize: 11 }, ...(i === 4 ? { axisLine: { show: false } } : {}) });
   // 涨跌拆分：2020 年 ±30% 会把全图压扁，纵轴同样截在 95 分位附近
   const earn = css("--earn"), val = css("--val");
   const DC = WK.map(r => [r[0], decomp(r)]);
@@ -767,6 +815,8 @@ function option() {
       formatter: ps => {
         const t = ps[0].axisValue, iw = before(WK, t), px = pxAt(t);
         let h = `<b>${day(t)}</b><br>${name}：${px != null ? px.toLocaleString() : "—"}`;
+        for (const [k, nm, c] of [["accel", "加速灯", "--earn"], ["top", "见顶灯", "--warn"]])
+          if (litOn(k, day(t))) h += `<br><span style="color:${css(c)}">■</span> <b>${nm}亮</b>`;
         if (iw >= 0) {
           const w = WK[iw], x = w[XI()], a = w[AC()], ph = PH[S().phase[iw]];
           const dot = v => `<span style="color:${v > 0 ? pos : neg}">●</span>`;
@@ -792,7 +842,7 @@ function option() {
         return h;
       },
     },
-    xAxis: [xa(0), xa(1), xa(2), xa(3)],
+    xAxis: [xa(0), xa(1), xa(2), xa(3), xa(4)],
     yAxis: [
       { type: state.scale, gridIndex: 0, scale: true, ...ax,
         min: v => state.scale === "log" ? v.min * 0.96 : v.min - (v.max - v.min) * 0.04,
@@ -804,10 +854,12 @@ function option() {
       pctAxis(1), pctAxis(2, cap), pctAxis(3, capD),
       { ...pctAxis(1), position: "right", scale: true, splitLine: { show: false },
         axisLabel: { color: growth, fontSize: 11, formatter: v => v + "%" } },
+      { type: "category", gridIndex: 4, data: LANES, axisLine: { show: false }, axisTick: { show: false }, axisPointer: { show: false },
+        axisLabel: { color: ink2, fontSize: 11, interval: 0 }, splitLine: { show: false }, splitArea: { show: true, areaStyle: { color: [css("--surface-2"), css("--grid")] } } },
     ],
     dataZoom: [
-      { type: "inside", xAxisIndex: [0, 1, 2, 3], filterMode: "filter", zoomOnMouseWheel: false },
-      { type: "slider", xAxisIndex: [0, 1, 2, 3], bottom: 6, height: 22, filterMode: "filter",
+      { type: "inside", xAxisIndex: [0, 1, 2, 3, 4], filterMode: "filter", zoomOnMouseWheel: false },
+      { type: "slider", xAxisIndex: [0, 1, 2, 3, 4], bottom: 6, height: 22, filterMode: "filter",
         borderColor: border, borderRadius: 6, backgroundColor: "transparent", fillerColor: css("--band"),
         handleStyle: { color: css("--surface"), borderColor: pos }, moveHandleStyle: { color: alpha(pos, 0.35) },
         emphasis: { handleStyle: { borderColor: pos }, moveHandleStyle: { color: pos } },
@@ -847,6 +899,12 @@ function option() {
         markLine: { silent: true, symbol: "none", label: { show: false }, data: [line(0)] } },
       { name: "估值", type: "bar", stack: "dc", xAxisIndex: 3, yAxisIndex: 3, barMaxWidth: 6, itemStyle: { color: val },
         data: DC.filter(([, d]) => d).map(([t, d]) => [t, d.v]) },
+      { name: "两盏灯", type: "custom", xAxisIndex: 4, yAxisIndex: 5, clip: true, silent: true, tooltip: { show: false }, encode: { x: 0, y: 2 }, data: LANE_CELLS,
+        renderItem: (_, api) => {
+          const lane = api.value(2), [a, y] = api.coord([api.value(0), lane]), [b] = api.coord([api.value(1), lane]), h = api.size([0, 1])[1] * 0.66;
+          const x = Math.round(a);     // 对齐整像素，相邻格子之间不留细缝
+          return { type: "rect", shape: { x, y: y - h / 2, width: Math.max(Math.round(b) - x, 1), height: h }, style: { fill: css(lane ? "--earn" : "--warn") } };
+        } },
       { name: "标普13周涨跌", type: "line", xAxisIndex: 3, yAxisIndex: 3, showSymbol: false, z: 4,
         lineStyle: { color: ink, width: 1.2 }, itemStyle: { color: ink }, data: DC.filter(([, d]) => d).map(([t, d]) => [t, d.p]) },
     ],
@@ -883,6 +941,7 @@ function render(keepZoom = true) {
   chart.setOption(option(), true);
   if (z) { quiet = true; chart.dispatchAction({ type: "dataZoom", start: z.start, end: z.end }); quiet = false; }
   updateTicks();
+  lightCards();
   tiles();
   legend();
   brRender();
@@ -1117,6 +1176,7 @@ chart.on("datazoom", () => {
     + (failed ? "⚠ 本次纳指下载失败，沿用缓存：" : stale ? "⚠ 数据可能不是最新：" : "数据：")
     + `Yahoo 盈利快照采集截至 ${F.yahoo || "暂无"}${F.yahoo ? `（${ago(F.yahoo)} 天前）` : ""}；`
     + `纳指收盘截至 ${F.nasdaq}（${a} 天前），FactSet 周报截至 ${F.factset}（${b} 天前）；页面生成于 ${F.generated}（北京时间）。`
+    + (F.factset_chart === F.factset ? "" : "　最新一期周报没读到今明两年 EPS 图，这期纯修正按正文市盈率算，误差略大。")
     + (stale ? "　双击 <b>盈利修正/更新修正页并打开.command</b> 刷新。" : "");
 })();
 

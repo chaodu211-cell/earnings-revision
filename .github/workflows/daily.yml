@@ -11,8 +11,8 @@ name: daily
 # FactSet 当周周报周五美东上午到下午才上传，周五下午另设一次专门接它。
 # 仍可用 workflow_dispatch 手动触发；定时补跑按线上数据截止日判断是否跳过（FactSet 有新周报上线时不跳过）。
 #
-# txt/（FactSet 周报原文，版权内容）不进 git，仓库里只有本地全量解析出来的 factset_weekly.csv。
-# 这里每次只抓 CSV 最新一期之后的周报（fetch_factset.py --since-csv），追加解析（parse_factset.py --incremental），
+# txt/（FactSet 周报原文和历年 EPS 图，版权内容）不进 git，仓库里只有解析出来的 factset_weekly.csv、factset_cy_eps.csv。
+# 这里每次只抓 CSV 最新一期之后的周报（fetch_factset.py --since-csv），追加解析（parse_factset.py --incremental、chart_eps.py），
 # 新抓的 txt/ 用 actions/cache 在两次运行之间保存。本地推上来更新过的 factset_weekly.csv 之后，这里自然从那一期往后接。
 # 算出来的页面和中间文件只发布、不提交；提交回 main 的只有 Yahoo 成分股快照（只由这里写，每个交易日一份）。
 on:
@@ -144,6 +144,14 @@ jobs:
       - name: 装依赖
         run: pip install pandas numpy scipy pymupdf yfinance
 
+      # 读周报图里历年 EPS 用的文字识别，离线。装不上不挡更新：那几期退回正文口径，status.json 的 factset_chart_failed 会列出来。
+      # rapidocr 依赖的 opencv-python 要系统图形库，这里换成 headless 版，所以用 --no-deps 装它本身
+      - name: 装读图依赖
+        continue-on-error: true
+        run: |
+          pip install opencv-python-headless onnxruntime pyclipper six shapely pyyaml pillow
+          pip install --no-deps rapidocr-onnxruntime==1.2.3
+
       # key 每次轮换（key 不可变，固定 key 会让缓存永远停在第一天），restore-keys 前缀回退到最近一次
       - name: 取回缓存（新抓的周报文字、标普 / 纳指日线）
         uses: actions/cache/restore@v4
@@ -205,13 +213,14 @@ jobs:
         run: |
           set -eo pipefail
           python3 parse_factset.py --incremental 2>&1 | tee build.log
+          python3 chart_eps.py 2>&1 | tee -a build.log
           python3 analyze.py 2>&1 | tee -a build.log | tail -3
           python3 realtime.py 2>&1 | tee -a build.log | tail -1
           # speed.py 直接读 _nasdaq.csv，先刷新
           python3 -c "import make_chart; make_chart.nasdaq()" 2>&1 | tee -a build.log | tail -3
           python3 speed.py 2>&1 | tee -a build.log | tail -1
           python3 make_chart.py 2>&1 | tee -a build.log | grep html
-          grep -h PRICE_FALLBACK build.log | sed 's/^/::warning::/' || true
+          grep -hE 'PRICE_FALLBACK|CHART_FALLBACK' build.log | sed 's/^/::warning::/' || true
 
       # 抓完、算完立刻存缓存——后面任何一步失败都不该把今天抓到的周报丢掉
       - name: 保存缓存
@@ -270,6 +279,9 @@ jobs:
                   if m and m.group(1) != "none" else {})
           st = {"generated": d["fresh"]["generated"],
                 "factset": d["fresh"]["factset"],   # 最新一期周报落款日
+                "factset_chart": d["fresh"]["factset_chart"],   # 读出历年 EPS 图的最新一期
+                "factset_chart_failed": re.findall(r"CHART_FALLBACK (\d{4}-\d{2}-\d{2})", bl),   # 图没读出来、用正文口径的期
+                "lights": {k: d["lights"]["now"][k] for k in ("accel", "top", "report")},   # 两盏灯（下一个交易日的状态）
                 "nasdaq": d["fresh"]["nasdaq"],     # 纳指最新收盘日
                 "yahoo": ((d.get("breadth") or {}).get("latest") or {}).get("date"),   # 实际用于页面的快照日期
                 "new_reports": re.findall(r"->\s+(\d{4}-\d{2}-\d{2}) hub", fl),   # 本次新抓到的周报

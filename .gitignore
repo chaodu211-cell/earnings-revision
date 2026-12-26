@@ -1,4 +1,4 @@
-# FactSet《Earnings Insight》周报原文（版权内容）不上传；仓库里只放解析出来的 factset_weekly.csv
+# FactSet《Earnings Insight》周报原文和图（版权内容）不上传；仓库里只放解析出来的 factset_weekly.csv、factset_cy_eps.csv
 txt/
 
 # 页面由 GitHub Actions 每天生成并发布到 Pages，不进 git（单文件 2 MB，每次都变）

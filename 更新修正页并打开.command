@@ -93,6 +93,11 @@ echo "⑤ 重算"
 set -o pipefail
 "$PY" parse_factset.py >/dev/null 2>run_err.log         || die "解析周报失败：$(tail -3 run_err.log)"
 echo "   周报解析完成（最新一期 $(tail -1 factset_weekly.csv | cut -d, -f1)）"
+# 读周报图里的历年 EPS；没装识别库或没读出来时，那几期用正文市盈率推算，不中断
+if "$PY" chart_eps.py >chart_eps.log 2>&1; then tail -1 chart_eps.log | sed 's/^/   /'; else echo "   ⚠️  读图失败，用正文口径继续：$(tail -1 chart_eps.log)"; fi
+if grep -q CHART_FALLBACK chart_eps.log; then
+  echo "   ⚠️  有 $(grep -c CHART_FALLBACK chart_eps.log) 期图没读出来，用正文口径代替。没装识别库的话：$PY -m pip install --user rapidocr-onnxruntime==1.2.3"
+fi
 "$PY" analyze.py >/dev/null 2>>run_err.log              || die "analyze.py 失败：$(tail -3 run_err.log)"
 "$PY" realtime.py 2>>run_err.log | tail -1 | sed 's/^/   实时口径：/' || die "realtime.py 失败：$(tail -3 run_err.log)"
 "$PY" -c 'import make_chart; make_chart.nasdaq(force=True)' 2>>run_err.log | tail -1 | sed 's/^/   纳指行情：/' || die "纳指更新失败且没有可用缓存：$(tail -3 run_err.log)"

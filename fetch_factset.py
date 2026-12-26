@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-FactSet《Earnings Insight》周报抓取 —— 只存抽出的文字，不存 PDF。
+FactSet《Earnings Insight》周报抓取 —— 只存抽出的文字和一张图，不存 PDF。
 
 来源：
   2011-04 ~ 2016-12  FactSet 旧网址已下线，从 Internet Archive 取（清单见 _wayback_cdx.txt）
@@ -15,7 +15,7 @@ FactSet《Earnings Insight》周报抓取 —— 只存抽出的文字，不存 
     python3 fetch_factset.py --old      # 只抓存档部分
     python3 fetch_factset.py --since-csv  # 只抓 factset_weekly.csv 最新一期之后的周（GitHub Actions 用：那边没有 txt/ 全量）
 
-输出：txt/YYYY-MM-DD.txt（日期 = 周报落款日），_missing.txt（没找到的周）
+输出：txt/YYYY-MM-DD.txt（日期 = 周报落款日）、同名 .chart.png（历年 EPS 图），_missing.txt（没找到的周）
 """
 import argparse, os, re, sys, time, urllib.error, urllib.request
 from collections import Counter
@@ -23,6 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 import fitz  # PyMuPDF
+
+import chart_eps
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 TXT = os.path.join(BASE, "txt")
@@ -67,7 +69,15 @@ def get(url, tries=3, timeout=90):
 def save_text(pdf_bytes, day):
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     text = "\n".join(p.get_text() for p in doc)
-    with open(os.path.join(TXT, f"{day:%Y-%m-%d}.txt"), "w") as f:
+    try:        # 历年 EPS 那张图，给 chart_eps.py 读数；极少数几期没有这一页。取不出来不影响正文
+        png = chart_eps.chart_png(doc)
+    except Exception as e:
+        png = None
+        print(f"{day} 的 EPS 图没取出来：{type(e).__name__}: {e}", flush=True)
+    if png:
+        with open(os.path.join(TXT, f"{day:%Y-%m-%d}.chart.png"), "wb") as f:
+            f.write(png)
+    with open(os.path.join(TXT, f"{day:%Y-%m-%d}.txt"), "w") as f:      # 最后写：have() 靠它判断这一期抓完没有
         f.write(text)
 
 

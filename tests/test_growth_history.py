@@ -10,10 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analyze import next_growth, time_roll
 
 
-def calculate(records, index):
+def calculate(records, index, charts=None):
     frame = pd.DataFrame(records, columns=['date', 'g_next'])
     frame['date'] = pd.to_datetime(frame.date)
-    with patch('analyze.pd.read_csv', return_value=frame):
+    with patch('analyze.pd.read_csv', return_value=frame), patch('analyze.chart_eps.growth', return_value=charts or {}):
         return next_growth(pd.DatetimeIndex(index))
 
 
@@ -60,6 +60,12 @@ class GrowthHistoryTests(unittest.TestCase):
         growth, _ = calculate([('2024-03-08', 13.4), ('2024-03-07', 13.2)],
                               pd.to_datetime(['2024-03-08']))
         self.assertEqual(growth.iloc[0], .134)
+
+    def test_chart_growth_replaces_text_from_the_first_chart_on(self):
+        index = pd.to_datetime(['2016-12-09', '2016-12-16', '2016-12-23', '2017-01-06', '2017-06-09'])
+        growth, _ = calculate([('2016-12-09', 12.4), ('2016-12-23', 12.0), ('2017-06-09', 11.0)], index,
+                              {pd.Timestamp('2016-12-16'): .118, pd.Timestamp('2017-06-02'): .125})
+        self.assertEqual(list(growth), [.124, .118, .118, .118, .125])
 
     def test_no_eligible_records_leave_all_values_missing(self):
         growth, flags = calculate([('2014-12-19', 99)],

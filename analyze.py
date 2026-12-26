@@ -4,9 +4,11 @@
 盈利预期修正周期 × 标普500 表现（FactSet 周报，2011-04 起）
 
 信号（每周，周报周五发布、数据截至周四收盘；按周五收盘进出）：
-  r13   远期 12 个月 EPS 13 周对数变化（含「时间往前滚」的机械增长）
+  r13   远期 12 个月 EPS 13 周对数变化（含「时间往前滚」的机械增长）。2016-12 起由周报图上的今明两年 EPS 推（chart_eps.chain），
+        之前是正文的 收盘价 ÷ 远期市盈率；eps 列始终是正文口径，只作显示
   x13   纯修正（2026-10-04 起页面主线）：r13 减去「预测一个数都不改时，远期 EPS 随时间往前滚自然涨的部分」（time_roll），
-        用周报里截至当周已记录的明年 EPS 预期增速估计（next_growth），不向历史回填；当前记录的13周纯修正从2016-12起
+        用周报里截至当周已记录的明年 EPS 预期增速估计（next_growth），不向历史回填；当前记录的13周纯修正从2016-12起。
+        有图的周，两边用的是同一个 time_roll，减完剩下的就是「同样年份、同样权重，只有预测变了」的幅度（chart_eps.step）
   x13_excess  原来的「超额修正」：r13 减去它此前 3 年（156 周）的均值（baseline），2013-07 起（不回填）；
         这个均值里除了时间滚动还混着过去 3 年的平均修正，上修多的年份会把它抬高（2026-09 达 4%），留作对照
   r4    4 周变化，同理 x4（纯修正）
@@ -18,6 +20,8 @@
 import json, os, sys, time
 import numpy as np
 import pandas as pd
+
+import chart_eps
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,6 +81,7 @@ G_START = pd.Timestamp("2016-01-01")  # 不沿用2011—2014零星旧值跨越20
 
 def next_growth(index):
     """截至当周已记录的明年全年EPS预期增速；周报映射到当周五后可用。
+    2026-12-26 起，有图以后（2016-12-16 起）用图上今明两年 EPS 之比，全年都有；没有图的周沿用上一张。之前用正文。
 
     2026-10-19取消向年初回填，避免历史计算包含当时尚未记录到的信息。
     缺报及跨年只沿用最近已有记录；首条合格记录之前留空。跨年沿用仍是
@@ -87,6 +92,9 @@ def next_growth(index):
     d = d.loc[d.date.ge(G_START)].sort_values("date", kind="stable")
     d["date"] = d.date + pd.to_timedelta((4 - d.date.dt.weekday) % 7, unit="D")  # 周四出的算到当周五
     s = d.drop_duplicates("date", keep="last").set_index("date").g_next / 100
+    c = pd.Series(chart_eps.growth(), dtype=float)
+    if len(c):      # 有图之后不再混用正文的增速（口径是盈利总额，不是每股），否则缺图的周会来回跳
+        s = pd.concat([s[s.index < c.index.min()], c])
     # 并集保留查询索引未覆盖的已有记录；只向后续日期传播，不使用bfill。
     g = s.reindex(s.index.union(index)).ffill().reindex(index)
     g.name = None
@@ -114,14 +122,16 @@ def load():
     d = pd.read_csv(os.path.join(BASE, "factset_weekly.csv"), parse_dates=["date"]).set_index("date")
     d = d[d.fwd_eps_clean.notna()]
     # 周频网格（周五），缺的周（节假日没出周报）最多线性补 3 周
-    grid = pd.date_range(d.index.min() - pd.Timedelta(days=d.index.min().weekday() - 4), d.index.max(), freq="W-FRI")
+    grid = pd.date_range(d.index.min() - pd.Timedelta(days=d.index.min().weekday() - 4), max([d.index.max(), *chart_eps.by_friday()]), freq="W-FRI")
     eps = d.fwd_eps_clean.copy()
     eps.index = eps.index + pd.to_timedelta((4 - eps.index.weekday) % 7, unit="D")  # 周四出的算到当周五
-    eps = eps[~eps.index.duplicated(keep="last")].reindex(grid).interpolate(limit=3, limit_area="inside")
+    eps = eps[~eps.index.duplicated(keep="last")].reindex(grid)
+    chained = chart_eps.chain(eps, time_roll(grid, next_growth(grid)[0])).interpolate(limit=3, limit_area="inside")   # 2016-12 起由图上的 EPS 推
+    eps = eps.reindex(grid).interpolate(limit=3, limit_area="inside")                # 正文口径，只作显示
     px = spx().reindex(pd.date_range("2008-01-01", grid.max() + pd.Timedelta(days=200))).ffill()
     w = pd.DataFrame({"eps": eps, "px": px.reindex(grid)})
     w["guide_pos_share"] = (d.guide_pos / (d.guide_pos + d.guide_neg)).reindex(w.index, method="ffill", limit=2)
-    le, lp = np.log(w.eps), np.log(w.px)
+    le, lp = np.log(chained), np.log(w.px)
     w["r4"], w["r13"] = le.diff(4), le.diff(13)
     w["g_next"], w["g_next_la"] = next_growth(w.index)
     roll = time_roll(w.index, w.g_next)

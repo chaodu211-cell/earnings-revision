@@ -14,6 +14,9 @@
             + 一周时间滚动相差 ≤ 1 个百分点 → 真实、当周采用；相差 ≥ 2.5 个百分点且 Yahoo 自己动不到 1% → 笔误、当周作废；
             其余照旧等下一期。Yahoo 快照 2026-10-02 起才有，之前的待核实周不受影响。
 
+            2026-12-26 起：远期 EPS 由周报图上的今明两年 EPS 推（weekly_raw），市盈率的笔误和四舍五入不再进来；上面几条照旧，
+            拦的只剩真实的单周大变动和图本身印错。没读出图的周仍用正文口径。
+
 每周两套值：
   x13 / a{n}             当周实际能算出的；待核实的周和没有数据的周不更新（空值，阶段维持上周）——画标记、算阶段用这个
   eps_final / x13_final  核实后的值（笔误作废、缺周事后插值）——只用来算之后各周的「N 周前」和滚动均值
@@ -25,6 +28,7 @@ import math, os
 import numpy as np
 import pandas as pd
 
+import chart_eps
 from analyze import baseline, next_growth, time_roll
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -34,12 +38,16 @@ NS = (4, 8, 13)
 
 
 def weekly_raw():
+    """每周的远期 EPS：2016-12 起由周报图上的今明两年 EPS 推（chart_eps.chain），之前是正文的 收盘价 ÷ 市盈率。"""
     d = pd.read_csv(os.path.join(BASE, "factset_weekly.csv"), parse_dates=["date"]).set_index("date")
     e = d.fwd_eps.dropna().copy()
     e.index = e.index + pd.to_timedelta((4 - e.index.weekday) % 7, unit="D")  # 周四出的算到当周五
     e = e[~e.index.duplicated(keep="last")]
     grid = pd.date_range(e.index.min(), e.index.max(), freq="W-FRI")
-    return e.reindex(grid)
+    e = e.reindex(grid)
+    c = chart_eps.by_friday()
+    full = grid.union(pd.date_range(grid.min(), max(c), freq="W-FRI")) if c else grid
+    return chart_eps.chain(e, time_roll(full, next_growth(full)[0]))
 
 
 def yahoo_verdict(jump, y7, roll):
