@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 生成 修正速度与纳指.html：
-  最上：两盏灯（lights.py）——加速灯、见顶灯现在亮不亮、差哪个条件；历史亮灯区间画在行情图下面两行。
+  最上：三盏灯——加速灯、见顶灯（lights.py）现在亮不亮、差哪个条件，财报季灯（season.py）这个月和后面几个月亮不亮；历史亮灯区间画在行情图下面三行。
   上半：纳指（综合 / 纳斯达克100）+ 纯修正（速度）+ 纯修正的二阶导（加速度），三图共用时间轴、缩放、十字线联动；
         纯修正 = 远期 EPS 13 周变化 − 预测不动时随时间自然涨的部分（analyze.time_roll），当前2016-12起，由周报图上的今明两年 EPS 算（chart_eps.py）；
         2016-12 以前接超额修正（13 周变化 − 此前 3 年均值，2013-07 起、不回填，浅色柱），大波段两段各自起算、不跨接缝（2026-10-23）；
@@ -23,11 +23,12 @@ import json, os, sys, time
 import numpy as np
 import pandas as pd
 
-from analyze import drop_partial
+from analyze import drop_partial, spx
 import breadth
 import chart_eps
 import early
 import lights
+import season
 import speed
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -209,6 +210,7 @@ def main():
 
     # 两盏灯：固定用实时口径、8 周二阶导（weekly 的第 7、9 列），和页面上的切换无关
     data["lights"] = lights.page_data(nq["^NDX"], [(pd.Timestamp(r[0]), r[7], r[9]) for r in weekly])
+    data["season"] = season.page_data(spx(), nq["^NDX"])     # 按月，只看标普月末收盘；strategy- 从页面里读 rows
     data["speed"] = speed_data(wk.index)
     data["breadth"] = breadth.breadth_data()   # 上修广度（Yahoo 成分股快照）
     data["early"] = early.page_data()          # 上修初期名单 + 前瞻跟踪（GitHub Actions 上顺带记录）
@@ -570,15 +572,30 @@ function tiles() {
   $("#tiles").innerHTML = t.map(([k, v, n, c]) => `<div class="tile ${c}"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join("");
 }
 
-// 两盏灯：lights.py 按最新一期周报和最新收盘判好，页面只显示。历史区间画在行情图下面的两行里
-const LG = D.lights, LANES = ["见顶灯", "加速灯"];
+// 三盏灯：lights.py、season.py 判好，页面只显示。历史区间画在行情图下面的三行里
+const LG = D.lights, LANES = ["见顶灯", "加速灯", "财报季灯"];
+const SN = D.season, SEASON = new Map(SN.rows.map(r => [r[0], r]));      // 月份 → [月份, 亮, 预测月收益, 最近四个财报月合计, z]
 const litOn = (k, d) => LG[k].some(([a, b]) => a <= d && d <= b);
 const LANE_CELLS = (() => {      // 每个亮灯交易日一格（到下一个交易日为止）；按格子画，缩放时不会整段消失
   const P = PX["^NDX"], out = [];
   for (const [lane, k] of [[1, "accel"], [0, "top"]]) for (const [a, b] of LG[k])
     for (let i = Math.max(before(P, tsOf(a)), 0); i < P.length && P[i][0] <= tsOf(b); i++) out.push([P[i][0], i + 1 < P.length ? P[i + 1][0] : P[i][0] + 864e5, lane]);
+  P.forEach(([t], i) => { if ((SEASON.get(day(t).slice(0, 7)) || [])[1]) out.push([t, i + 1 < P.length ? P[i + 1][0] : t + 864e5, 2]); });
   return out;
 })();
+// 财报季灯按月：灭 = 顶部预警。每个财报月一结束，后面三个月就定了
+function seasonCard() {
+  const r = SEASON.get(SN.now), T = SN.stat;
+  if (!r) return "";
+  const [m, on, fc, x] = r, i = SN.rows.indexOf(r), mon = m => `${+m.slice(5)} 月`, newsy = [1, 4, 7, 10].includes(+m.slice(5));
+  const next = SN.rows.slice(i + 1).map(r => `${mon(r[0])}${r[1] ? "亮" : "灭"}`).join("、");
+  return `<div class="light season${on ? " on" : ""}"><span class="lamp" role="img" aria-label="财报季灯${on ? "亮" : "灭"}"></span><div>`
+    + `<div class="st">财报季灯：<b>${on ? "亮" : "灭"}</b><small>${m.slice(0, 4)} 年 ${mon(m)}${next ? `；${next}` : ""}</small></div>`
+    + `<div class="cond"><span>${on ? "✓" : "✗"} 预测月收益 ${fmt(fc, 2)}，长期平均 ${fmt(SN.mean, 2)}</span></div>`
+    + `<p>灭 = 顶部预警。最近四个财报月（1、4、7、10 月）标普合计 ${fmt(x, 1)}；${mon(m)}${newsy ? "是财报月，反着看：涨多了容易落空" : "不是财报月，顺着看"}。</p>`
+    + `<p>strategy- 有同名的可选规则：灯灭、当天又已经空仓时，做空纳指。</p>`
+    + `<p>${T.since.slice(0, 4)} 年以来亮灯 ${T.days_on} 个交易日，纳指100 年化 ${fmt(T.on, 0)}；灭灯 ${T.days_off} 个，${fmt(T.off, 0)}。</p></div></div>`;
+}
 function lightCards() {
   const N = LG.now, R = LG.rule, f2 = v => fmt(v, 2);
   const card = (k, name, conds, texts) => {
@@ -596,7 +613,8 @@ function lightCards() {
        `历史亮灯 ${A.days} 个交易日，纳指100 年化 ${fmt(A.ann, 0)}，其余日子 ${fmt(A.vs, 0)}。`])
     + card("top", "见顶灯", [[N.x13 > 0, `纯修正 > 0（${f2(N.x13)}）`], [N.a8 != null && N.a8 <= R.top_a8, `8 周二阶导 ≤ ${String(R.top_a8).replace("-", "−")}（${f2(N.a8)}）`],
         [N.off_high > -R.near, `纳指100 离一年高点不到 ${R.near}%（${N.off_high > -0.05 ? "就在高点" : fmt(N.off_high)}）`]],
-      ["只提示，不进策略。", `历史亮灯 ${T.days} 个交易日，纳指100 年化 ${fmt(T.ann, 0)}，其他离高点不到 ${R.near}% 的日子 ${fmt(T.vs, 0)}。`]);
+      ["只提示，不进策略。", `历史亮灯 ${T.days} 个交易日，纳指100 年化 ${fmt(T.ann, 0)}，其他离高点不到 ${R.near}% 的日子 ${fmt(T.vs, 0)}。`])
+    + seasonCard();
 }
 
 function legend() {
@@ -611,7 +629,7 @@ function legend() {
   if (state.src === "rt") h += `<span><b class="mk" style="color:${css("--ink-2")}">▯</b>空心柱 = 当时没有新读数的周（FactSet 停刊 / 待核实），画事后补的值，不进信号</span>`;
   if (state.src === "rt") h += `<span><b class="mk" style="color:${css("--ink")}">◇</b>待核实周（中图；远期 EPS 单周变动 > 2%：有当周 Yahoo 快照就当场判真假，判不了才等下一期）</span>`;
   h += `<span class="muted">两种口径的增长率均只沿用截至当周已有的记录，不向历史回填</span>`;
-  h += `<span class="muted">行情图下面两行 = 两盏灯的历史（固定用实时口径、8 周二阶导；周报落款日之后第一个交易日起生效）</span>`;
+  h += `<span class="muted">行情图下面三行 = 三盏灯的历史（加速灯、见顶灯固定用实时口径、8 周二阶导，周报落款日之后第一个交易日起生效；财报季灯按月）</span>`;
   if (SPL_END) h += `<span class="muted">2016-12 以前的浅色柱是超额修正，明年增速记录不足以计算纯修正；大波段在接缝处重新起算</span>`;
   $("#legend").innerHTML = h;
   swingNote();
@@ -771,8 +789,8 @@ function option() {
   const sTop = M && M.piv ? M.piv : M && state.marks === "ex" ? [...M.up, ...M.dn].map(p => [p.t, p.x13]) : [];
   const ax = { axisLine: { lineStyle: { color: border } }, axisTick: { show: false },
     axisLabel: { color: ink3, fontSize: 11 }, splitLine: { lineStyle: { color: grid } } };
-  const G = [{ top: 50, height: "34.5%" }, { top: "46%", height: "12%" }, { top: "64.5%", height: "12%" }, { top: "83%", height: "10%" },
-             { top: "40.2%", height: "2.4%" }]
+  const G = [{ top: 50, height: "33.4%" }, { top: "46%", height: "12%" }, { top: "64.5%", height: "12%" }, { top: "83%", height: "10%" },
+             { top: "39.1%", height: "3.6%" }]
     .map(g => ({ left: 64, right: 48, ...g }));
   const xa = i => ({ type: "time", gridIndex: i, min: X0, max: X1, ...ax, splitLine: { show: false },
     axisLabel: i !== 3 ? { show: false } : { color: ink3, fontSize: 11 }, ...(i === 4 ? { axisLine: { show: false } } : {}) });
@@ -817,6 +835,8 @@ function option() {
         let h = `<b>${day(t)}</b><br>${name}：${px != null ? px.toLocaleString() : "—"}`;
         for (const [k, nm, c] of [["accel", "加速灯", "--earn"], ["top", "见顶灯", "--warn"]])
           if (litOn(k, day(t))) h += `<br><span style="color:${css(c)}">■</span> <b>${nm}亮</b>`;
+        const sn = SEASON.get(day(t).slice(0, 7));
+        if (sn) h += `<br><span style="color:${css(sn[1] ? "--earn" : "--ink-3")}">${sn[1] ? "■" : "□"}</span> ${sn[1] ? "<b>财报季灯亮</b>" : "财报季灯灭"}`;
         if (iw >= 0) {
           const w = WK[iw], x = w[XI()], a = w[AC()], ph = PH[S().phase[iw]];
           const dot = v => `<span style="color:${v > 0 ? pos : neg}">●</span>`;
@@ -899,7 +919,7 @@ function option() {
         markLine: { silent: true, symbol: "none", label: { show: false }, data: [line(0)] } },
       { name: "估值", type: "bar", stack: "dc", xAxisIndex: 3, yAxisIndex: 3, barMaxWidth: 6, itemStyle: { color: val },
         data: DC.filter(([, d]) => d).map(([t, d]) => [t, d.v]) },
-      { name: "两盏灯", type: "custom", xAxisIndex: 4, yAxisIndex: 5, clip: true, silent: true, tooltip: { show: false }, encode: { x: 0, y: 2 }, data: LANE_CELLS,
+      { name: "三盏灯", type: "custom", xAxisIndex: 4, yAxisIndex: 5, clip: true, silent: true, tooltip: { show: false }, encode: { x: 0, y: 2 }, data: LANE_CELLS,
         renderItem: (_, api) => {
           const lane = api.value(2), [a, y] = api.coord([api.value(0), lane]), [b] = api.coord([api.value(1), lane]), h = api.size([0, 1])[1] * 0.66;
           const x = Math.round(a);     // 对齐整像素，相邻格子之间不留细缝

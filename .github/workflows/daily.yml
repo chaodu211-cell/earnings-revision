@@ -248,6 +248,8 @@ jobs:
           d = json.JSONDecoder().raw_decode(s, i + len("const D = "))[0]
           if len(d["weekly"]) < 500:   # 纯修正 2016-04 起，2026-10 时 549 行
               sys.exit(f"周度数据只有 {len(d['weekly'])} 行，疑似周报解析出错")
+          if d["season"]["rows"][-1][0] < d["season"]["now"]:
+              print(f"::warning::财报季灯只算到 {d['season']['rows'][-1][0]}，缺 {d['season']['now']}：标普月末收盘没接上")
           f = d["fresh"]
           age = (datetime.date.today() - datetime.date.fromisoformat(f["nasdaq"])).days
           if age > 5:
@@ -282,7 +284,9 @@ jobs:
                 "factset": d["fresh"]["factset"],   # 最新一期周报落款日
                 "factset_chart": d["fresh"]["factset_chart"],   # 读出历年 EPS 图的最新一期
                 "factset_chart_failed": re.findall(r"CHART_FALLBACK (\d{4}-\d{2}-\d{2})", bl),   # 图没读出来、用正文口径的期
-                "lights": {k: d["lights"]["now"][k] for k in ("accel", "top", "report")},   # 两盏灯（下一个交易日的状态）
+                # 三盏灯：加速灯、见顶灯是下一个交易日的状态；财报季灯是下一个交易日所在那个月的
+                "lights": {**{k: d["lights"]["now"][k] for k in ("accel", "top", "report")},
+                           "season": next((bool(r[1]) for r in d["season"]["rows"] if r[0] == d["season"]["now"]), None)},
                 "nasdaq": d["fresh"]["nasdaq"],     # 纳指最新收盘日
                 "yahoo": ((d.get("breadth") or {}).get("latest") or {}).get("date"),   # 实际用于页面的快照日期
                 "new_reports": re.findall(r"->\s+(\d{4}-\d{2}-\d{2}) hub", fl),   # 本次新抓到的周报
