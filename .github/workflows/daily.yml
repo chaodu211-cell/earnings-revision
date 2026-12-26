@@ -151,6 +151,7 @@ jobs:
         run: |
           pip install opencv-python-headless onnxruntime pyclipper six shapely pyyaml pillow
           pip install --no-deps rapidocr-onnxruntime==1.2.3
+          python3 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('读图依赖可用')"
 
       # key 每次轮换（key 不可变，固定 key 会让缓存永远停在第一天），restore-keys 前缀回退到最近一次
       - name: 取回缓存（新抓的周报文字、标普 / 纳指日线）

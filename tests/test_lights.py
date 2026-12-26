@@ -41,6 +41,12 @@ class LightTests(unittest.TestCase):
         self.assertFalse(d.accel[weeks[6] + pd.Timedelta(days=3)])
         self.assertFalse(d.accel[:weeks[0]].any())
 
+    def test_lights_go_dark_when_reports_stop_for_more_than_five_weeks(self):
+        d = self.states([(T("2026-05-01"), 2.0, 1.0)])      # 之后再没有周报
+        self.assertTrue(d.accel["2026-05-04":"2026-06-12"].all())       # 06-05 是停更的第 5 周
+        self.assertFalse(d.accel["2026-06-15":].any())
+        self.assertEqual(set(d.report["2026-05-04":]), {T("2026-05-01")})
+
     def test_page_now_uses_the_newest_report_before_it_has_a_trading_day(self):
         weekly = [(T("2025-01-03") + pd.Timedelta(weeks=k), 1.0, -1.0) for k in range(77)] + [(T("2026-06-26"), 1.0, 0.8)]
         p = L.page_data(self.px[:"2026-06-26"], weekly)

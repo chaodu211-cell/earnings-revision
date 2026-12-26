@@ -7,7 +7,7 @@
   见顶灯  纯修正 > 0、二阶导 ≤ −0.5，且纳指100 收盘离一年高点不到 5%。只提示，不交易
 
 每个交易日用落款日早于当天的最近一期周报（周五的周报，下一个交易日起生效）；
-那期没有新读数时沿用上一期，最多往回 5 期（和 strategy- 的 REVISION_ACCEL_CARRY 一致）。
+那周没有新读数时沿用上一次的，最多往回 5 周，周报停更更久两盏灯都熄（和 strategy- 的 REVISION_ACCEL_CARRY 一致）。
 """
 import numpy as np
 import pandas as pd
@@ -17,10 +17,13 @@ CARRY, TOP_A8, NEAR = 5, -0.5, 0.05
 
 def readings(days, weekly):
     """每个交易日能看到的 (x13, a8, 周报日)。weekly：[(周五, x13, a8)]，百分数、两位小数、可空，按日期升序。"""
-    x = pd.DataFrame(weekly, columns=["w", "x13", "a8"]).set_index("w").astype(float).ffill(limit=CARRY)
+    x = pd.DataFrame(weekly, columns=["w", "x13", "a8"]).set_index("w").astype(float)
+    last = x.index[-1]
+    x = x.reindex(x.index.union(pd.date_range(last, max(last, days[-1]), freq="W-FRI"))).ffill(limit=CARRY)     # 最新一期之后没有周报的周也算进 5 周
     k = x.index.searchsorted(days, side="left") - 1         # 严格早于当天
     out = x.iloc[np.maximum(k, 0)].set_axis(days)
-    out["report"] = x.index[np.maximum(k, 0)]
+    w = x.index[np.maximum(k, 0)]
+    out["report"] = w.where(w <= last, last)
     out.loc[k < 0, ["x13", "a8"]] = np.nan
     return out
 
