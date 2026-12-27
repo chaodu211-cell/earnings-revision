@@ -593,7 +593,7 @@ function seasonCard() {
     + `<div class="st">财报季灯：<b>${on ? "亮" : "灭"}</b><small>${m.slice(0, 4)} 年 ${mon(m)}${next ? `；${next}` : ""}</small></div>`
     + `<div class="cond"><span>${on ? "✓" : "✗"} 预测月收益 ${fmt(fc, 2)}，长期平均 ${fmt(SN.mean, 2)}</span></div>`
     + `<p>灭 = 顶部预警。最近四个财报月（1、4、7、10 月）标普合计 ${fmt(x, 1)}；${mon(m)}${newsy ? "是财报月，反着看：涨多了容易落空" : "不是财报月，顺着看"}。</p>`
-    + `<p>strategy- 有同名的可选规则：灯灭、当天又已经空仓时，做空纳指。</p>`
+    + `<p>strategy- 有同名的可选规则：灯灭、当天又已经空仓时，做空纳指。Exeter-River 2026-12-27 起用它的改版“受伤做空”：红点清出来的空仓不做空。Exeter 不用。</p>`
     + `<p>${T.since.slice(0, 4)} 年以来亮灯 ${T.days_on} 个交易日，纳指100 年化 ${fmt(T.on, 0)}；灭灯 ${T.days_off} 个，${fmt(T.off, 0)}。</p></div></div>`;
 }
 function lightCards() {
@@ -609,7 +609,7 @@ function lightCards() {
   const A = LG.stat.accel, T = LG.stat.top;
   $("#lights").innerHTML =
     card("accel", "加速灯", [[N.x13 > 0, `纯修正 > 0（${f2(N.x13)}）`], [N.a8 > 0, `8 周二阶导 > 0（${f2(N.a8)}）`]],
-      ["亮灯时，Exeter 和 Exeter-River 把常态 3 倍加到 4 倍；熊市闸门照常缩减；除 CCC 顶以外，清仓、减仓信号都优先。",
+      ["strategy- 的可选规则，Exeter 和 Exeter-River 2026-12-27 起不用：亮灯时把常态 3 倍加到 4 倍；熊市闸门照常缩减；除 CCC 顶以外，清仓、减仓信号都优先。",
        `历史亮灯 ${A.days} 个交易日，纳指100 年化 ${fmt(A.ann, 0)}，其余日子 ${fmt(A.vs, 0)}。`])
     + card("top", "见顶灯", [[N.x13 > 0, `纯修正 > 0（${f2(N.x13)}）`], [N.a8 != null && N.a8 <= R.top_a8, `8 周二阶导 ≤ ${String(R.top_a8).replace("-", "−")}（${f2(N.a8)}）`],
         [N.off_high > -R.near, `纳指100 离一年高点不到 ${R.near}%（${N.off_high > -0.05 ? "就在高点" : fmt(N.off_high)}）`]],
